@@ -28,7 +28,7 @@ export default function LandingPage() {
           </div>
 
           <div className="trade-ticket relative mx-auto w-full max-w-md !bg-paper text-navy-900 shadow-2xl">
-            <div className="p-5"><div className="flex items-center justify-between"><span className="status-badge status-available">Available on campus</span><span className="font-mono text-xs text-navy-700/50">JIIT • Sector 62</span></div>
+            <div className="p-5"><div className="flex items-center justify-between"><span className="status-badge status-available">Available on campus</span><span className="font-mono text-xs text-navy-700/50">JIIT • Sectors 62 & 128</span></div>
               <div className="mt-5 rounded-2xl bg-gradient-to-br from-gold-400/25 via-mist to-navy-900/10 p-5"><div className="grid grid-cols-2 gap-3">{categories.map(({ label, icon: Icon }) => <div key={label} className="rounded-xl bg-white/80 p-3 shadow-sm"><Icon className="h-4 w-4 text-gold-600" /><p className="mt-2 text-xs font-medium text-navy-800">{label}</p></div>)}</div></div>
               <h2 className="mt-5 font-display text-xl font-semibold">Everything useful stays in circulation.</h2><p className="mt-2 text-sm leading-relaxed text-navy-700/65">Find what you need from fellow students, or give an unused item its next owner.</p>
             </div>
