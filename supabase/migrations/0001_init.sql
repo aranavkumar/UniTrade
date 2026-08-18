@@ -36,10 +36,34 @@ begin
 end;
 $$;
 
+-- Created before any RLS policy that calls is_admin().
+create table public.admin_roles (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  granted_at timestamptz not null default now()
+);
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.admin_roles r
+    where r.user_id = auth.uid()
+  );
+$$;
+
+alter table public.admin_roles enable row level security;
+
+create policy "admin_roles_select_admin" on public.admin_roles
+  for select using (public.is_admin());
+
 -- ----------------------------------------------------------------------------
 -- profiles
 -- ----------------------------------------------------------------------------
-create table public.profiles (
+create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   email text not null,
   full_name text not null,
@@ -54,6 +78,7 @@ create table public.profiles (
   updated_at timestamptz not null default now(),
   constraint profiles_email_domain check (email ~ '^[a-z0-9._%+-]+@mail\.jiit\.ac\.in$')
 );
+drop trigger if exists trg_profiles_updated on public.profiles;
 create trigger trg_profiles_updated before update on public.profiles
   for each row execute function public.set_updated_at();
 
@@ -320,32 +345,6 @@ alter table public.notifications enable row level security;
 
 create policy "notifications_owner_all" on public.notifications
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
-
--- ----------------------------------------------------------------------------
--- admin_roles
--- ----------------------------------------------------------------------------
-create table public.admin_roles (
-  user_id uuid primary key references public.profiles(id) on delete cascade,
-  granted_at timestamptz not null default now()
-);
-
-create or replace function public.is_admin()
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1 from public.admin_roles r
-    where r.user_id = auth.uid()
-  );
-$$;
-
-alter table public.admin_roles enable row level security;
-
-create policy "admin_roles_select_admin" on public.admin_roles
-  for select using (public.is_admin());
 
 -- ----------------------------------------------------------------------------
 -- Business-logic triggers
