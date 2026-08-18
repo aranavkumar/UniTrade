@@ -1,194 +1,163 @@
-# UniTrade
+# UniTrade — the private campus marketplace for JIIT Noida
 
-> A campus marketplace with verified student access, smart listings, condition scoring, real-time chat, and AI-powered "Looking For" matching.
-
-UniTrade is a **college-exclusive marketplace built specifically for students of a single institution**.
-
-Unlike general marketplaces such as OLX or Facebook Marketplace, UniTrade creates a trusted and relevant environment where students can buy, sell, and exchange items within their own college community.
-
-The platform is designed around a simple idea:
-
-**The things one student no longer needs may be exactly what another student is looking for.**
+UniTrade lets **verified JIIT Noida students** (`*@mail.jiit.ac.in` only) buy and
+sell second-hand books, stationery, and hostel essentials with each other,
+chat about a listing, and arrange an on-campus, in-person handover. There is
+no online payment in this version — trades are settled directly between
+students.
 
 ---
 
-## 🎯 Why UniTrade?
+## 1. Architecture
 
-General marketplaces are designed for everyone, which creates several problems for students:
+- **Next.js 14 (App Router) + TypeScript** — server components for
+  data-heavy pages, client components for interactive forms/chat.
+- **Tailwind CSS** with a small custom design system (`trade-ticket` card
+  motif, navy/gold palette) in `src/app/globals.css` and `tailwind.config.ts`.
+- **Supabase**
+  - **Auth** — email OTP/magic-link + Google OAuth.
+  - **Postgres** — normalized schema, see `supabase/migrations/0001_init.sql`.
+  - **Row Level Security** on every table — the database is the real
+    security boundary, not the UI.
+  - **Storage** — a private `listing-images` bucket for photos, served to verified students through short-lived signed URLs.
+  - **Realtime** — Postgres changefeeds power the live chat and unread
+    message badge.
+- **`src/middleware.ts`** runs on every request to a protected route
+  (`/marketplace`, `/sell`, `/listing`, `/cart`, `/messages`, `/orders`,
+  `/profile`, `/admin`, `/onboarding`) and:
+  1. Redirects signed-out users to `/login`.
+  2. Re-checks that the session's **verified** email ends in
+     `@mail.jiit.ac.in` — if not, it signs the user out and redirects to
+     `/login?denied=1`. This is what makes Google OAuth safe: Google's own
+     "hosted domain" UI hint is never trusted as the actual gate.
+  3. Gates `/admin` behind membership in `admin_roles`.
+  4. Gates every other route behind a completed onboarding profile.
 
-- Higher risk of scams
-- Difficulties finding trustworthy buyers and sellers
-- Delivery and logistics issues
-- Difficulty finding college-specific products
-- Products being listed long after they are useful
-- Difficulty finding the right buyer at the right time
+## 2. Security approach — why JIIT-only is enforced in three places
 
-UniTrade solves this by creating a **closed campus marketplace**.
+1. **Frontend**: instant validation on the login form (`src/lib/supabase/domain.ts`)
+   so students get immediate feedback — this alone proves nothing.
+2. **Server**: `src/middleware.ts` and `src/app/auth/callback/route.ts`
+   independently re-check the verified email server-side on every request
+   and immediately after OAuth exchange, before a usable session/profile is
+   created.
+3. **Database**: every table's Row Level Security policies call
+   `public.is_verified_jiit_user()`, a `security definer` SQL function that
+   re-derives the check from the request's JWT — so even a direct call to
+   the Supabase REST/JS API, bypassing the Next.js app entirely, is still
+   blocked. This is the layer that actually matters; the other two are
+   defense-in-depth and UX.
 
-For example:
+Other security details:
+- `profiles` (which holds enrollment number, phone number, personal email)
+  can only be **read directly by its owner** (or an admin) — RLS is
+  row-level, not column-level, so "hide 3 columns from other students" isn't
+  expressible as a table policy. Instead, a `public_profiles` view exposes
+  only the safe subset (`display_name`, `full_name`, `avatar_url`,
+  `created_at`) and is what listings/chat/profile-of-others screens embed.
+- Only the two participants of a `conversations` row can read or write its
+  `messages`.
+- A listing can only be edited/paused/deleted/marked-sold by its `seller_id`.
+- Accepting one `trade_request` on a listing auto-declines the other pending
+  requests and flips the listing to `reserved` (`handle_trade_request_accept()`
+  trigger) — this is what prevents a double-sale.
+- `reports` + `/admin` give a minimal moderation loop: reported listings can
+  be pulled from the marketplace (`status = 'removed'`) without deleting the
+  underlying row.
 
-- A first-year student needs a specific textbook.
-- A second-year student no longer needs that textbook.
-- A final-year student is moving out and wants to sell hostel essentials.
-- A new student is looking for those exact items.
+## 3. Environment variables
 
-UniTrade connects them.
+Copy `.env.example` to `.env.local` and fill in:
 
----
+```
+NEXT_PUBLIC_SUPABASE_URL=            # Project Settings -> API -> Project URL
+NEXT_PUBLIC_SUPABASE_ANON_KEY=       # Project Settings -> API -> anon public key
+SUPABASE_SERVICE_ROLE_KEY=           # Project Settings -> API -> service_role key (server only, never expose to the client)
+NEXT_PUBLIC_ALLOWED_EMAIL_DOMAIN=mail.jiit.ac.in
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
+```
 
-## ✨ Features
+## 4. Supabase project setup
 
-### 🔐 Verified Student Access
+1. Create a project at supabase.com (or run `supabase start` locally with
+   the Supabase CLI).
+2. Apply the schema:
+   ```bash
+   supabase link --project-ref <your-project-ref>
+   supabase db push          # applies supabase/migrations/*.sql
+   ```
+   Or paste the contents of `supabase/migrations/0001_init.sql` and
+   `0002_storage_and_notify.sql` into the SQL editor, in that order.
+3. **Auth settings** (Authentication -> Providers):
+   - Enable **Email** provider, OTP/magic-link mode.
+   - Enable **Google** provider, add your OAuth client ID/secret.
+   - Authentication -> URL Configuration: set the Site URL and add
+     `http://localhost:3000/auth/callback` (and your production URL's
+     equivalent) as a Redirect URL.
+4. Storage: migrations `0002` and `0003` create a private `listing-images`
+   bucket and its verified-user access policies automatically — no manual step needed.
+5. (Optional) Seed demo data: `supabase db reset` runs the migrations and
+   then `supabase/seed.sql`, which creates 3 demo students and 10 sample
+   listings so the marketplace isn't empty. **`seed.sql` inserts directly
+   into `auth.users`, which only works against a local Supabase instance
+   (`supabase start`) — hosted projects don't allow writing to `auth.users`
+   this way.** For a hosted demo, sign up 2–3 real accounts through the app
+   instead and create listings by hand.
+6. **Make yourself an admin** (for `/admin`):
+   ```sql
+   insert into public.admin_roles (user_id) values ('<your-auth-user-id>');
+   ```
 
-Only students belonging to the designated college can access the marketplace.
+## 5. Run locally
 
-Authentication is based on the student's official college email address.
+```bash
+npm install
+npm run dev
+```
 
-### 🛒 Buy & Sell
+Visit `http://localhost:3000`.
 
-Students can:
+## 6. Removing seed data
 
-- Browse available products
-- Search for items
-- Filter listings
-- View detailed product information
-- List items for sale
-- Manage their own listings
+Delete `supabase/seed.sql`, or simply don't run `supabase db reset` /
+`supabase db seed` against a project you don't want demo data in. The seed
+file is not applied by `supabase db push`.
 
-### 📋 Smart Product Listings
+## 7. Deploying
 
-Sellers provide relevant information about their products, including:
+- Push this repo to GitHub and import it into Vercel (or any Next.js host).
+- Set the same environment variables from `.env.example` in your host's
+  dashboard, with `NEXT_PUBLIC_SITE_URL` set to your production URL.
+- Add `https://<your-domain>/auth/callback` to Supabase's allowed redirect
+  URLs.
+- Point Google OAuth's "Authorized redirect URIs" (in Google Cloud Console)
+  at `https://<your-supabase-project>.supabase.co/auth/v1/callback`.
 
-- Category
-- Product details
-- Price
-- Photos
-- Condition information
-- Additional specifications
+## 8. Community rules (shown in-product copy, for reference)
 
-### ⭐ Condition Scoring
+- No prohibited items (nothing illegal, hazardous, or against hostel/campus
+  policy).
+- No scams, counterfeit goods, or misrepresented condition.
+- No harassment of buyers or sellers.
+- Meet in public, well-lit campus locations for handovers — never in a
+  private room with someone you don't know.
+- Report anything that feels off using the flag icon on a listing.
 
-Instead of relying only on a seller's description such as "Good Condition", UniTrade uses **category-specific questions** to evaluate the condition of an item.
+## 9. Known limitations / notes for whoever picks this up
 
-For example, an electronic product may be evaluated based on:
-
-- Working condition
-- Battery health
-- Screen damage
-- Repairs
-- Accessories
-
-This information is used to generate a **Campus Condition Score** that helps buyers make better decisions.
-
-### 💬 Real-Time Buyer–Seller Chat
-
-When a student expresses interest in an available product, a private conversation can be created between the buyer and seller.
-
-The platform allows them to discuss the trade directly without requiring UniTrade to process the payment.
-
-### 🤝 Direct Student-to-Student Trading
-
-UniTrade does not handle payments.
-
-Buyers and sellers arrange payment and handover themselves, while UniTrade handles:
-
-- Discovery
-- Matching
-- Communication
-- Listing management
-- Trade status
-
-### 🔎 "Looking For"
-
-Students can create posts for products they need.
-
-For example:
-
-> Looking for Engineering Mathematics textbook under ₹400.
-
-This allows students to communicate demand even when the required product is not currently listed.
-
-### 🤖 AI-Powered Matching
-
-UniTrade uses AI to match "Looking For" requests with relevant marketplace listings.
-
-The system can understand that differently worded listings may refer to the same product or requirement.
-
-For example:
-
-**Looking For:**
-> Need a second-hand Engineering Mathematics book for first year.
-
-**Potential Match:**
-> Engineering Mathematics — Used — ₹350
-
-### 🔔 Notifications
-
-Users can receive notifications for important events such as:
-
-- New messages
-- Buyer interest
-- Potential matches
-- Listing updates
-- Trade completion
-
-### 🔒 Privacy-Focused Profiles
-
-To protect student privacy, public seller information is limited to:
-
-- First name
-- Batch/year
-
-Sensitive information such as phone number, enrollment number, email address, room number, and full address is not publicly displayed.
-
----
-
-## 🏗️ Technology Stack
-
-| Technology | Purpose |
-|---|---|
-| **Next.js** | Full-stack web application |
-| **React** | User interface |
-| **TypeScript** | Type-safe development |
-| **Tailwind CSS** | Styling and responsive UI |
-| **Supabase** | Authentication, PostgreSQL database, realtime features & storage |
-| **Brevo SMTP** | Authentication emails / OTP delivery |
-| **Gemini API** | AI-powered listing matching |
-| **Vercel** | Deployment |
-
----
-
-## 🔄 How UniTrade Works
-
-```text
-Student
-   │
-   ▼
-College Email Verification
-   │
-   ▼
-Create / Complete Profile
-   │
-   ▼
-┌─────────────────────────────┐
-│        UniTrade             │
-│                             │
-│  Browse  │  Search │  Sell  │
-│                             │
-│  Looking For │ AI Matching  │
-└─────────────────────────────┘
-   │
-   ▼
-Find a Product
-   │
-   ▼
-Express Interest
-   │
-   ▼
-Buyer ↔ Seller Chat
-   │
-   ▼
-Student-to-Student Trade
-   │
-   ▼
-Trade Completed
+- **PostgREST view embedding**: queries like
+  `seller:public_profiles!listings_seller_id_fkey(*)` rely on PostgREST's
+  ability to traverse a foreign key through a simple view. This works on
+  current Supabase-hosted PostgREST, but if you see embedding errors after
+  a Supabase platform upgrade, the fallback is to embed `profiles` directly
+  and manually strip `phone_number` / `enrollment_number` / `personal_email`
+  in the client mapping step (never trust the client for this — just avoids
+  needing the view for embedding while keeping the RLS-side lockdown as-is).
+- Online payments are intentionally out of scope for v1, per the product
+  brief — pickup/payment is arranged in the chat, off-platform.
+- Image moderation is manual via the report flow; there's no automated
+  content scanning of uploaded photos.
+- Rate limiting on listing/message creation is not implemented at the app
+  layer; Supabase's platform-level rate limits apply. For production, add a
+  Postgres function + trigger or an edge function to cap creation rate per
+  user if abuse becomes a concern.
